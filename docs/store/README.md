@@ -8,6 +8,7 @@
 | `feature-1024x500.png` | Баннер Google Play |
 | `phone/1-timeline.png`, `10-tiles.png`, `2-entry.png`, `3-editor.png`, `4-calendar.png`, `11-stats.png`, `7-lock.png`, `8-timeline-dark.png` | Скриншоты RuStore 1080×1920 (9:16, в этом порядке) |
 | `../screenshots/en/…` | Те же скриншоты на английском (README, Google Play для других стран) |
+| `promo-1080x1920.mp4` | Вертикальный проморолик, 30 с, H.264 + AAC, 1080×1920; [VK Видео](https://vkvideo.ru/clip-243329653_456239017) |
 | `build/app/outputs/flutter-apk/app-rustore-release.apk` | Сборка для загрузки: `flutter build apk --release --flavor rustore` (нужен `android/key.properties`) |
 | <https://letopis.recalltwin.com/privacy/> | Политика конфиденциальности (исходник `deploy/privacy.html`) |
 
@@ -141,8 +142,10 @@ Note: the password cannot be recovered. If you forget it, nobody can open the en
 
 ## RuStore
 
-- Консоль: компания Bylinsky Games, приложение `2063781757`. Версия 1.4.2 (9) отправлена на модерацию
-  04.11.2026, публикация после одобрения — автоматическая на 100% пользователей.
+- Консоль: компания Bylinsky Games, приложение `2063781757`. Версия 1.4.2 (9) опубликована 08.11.2026:
+  <https://apps.rustore.ru/app/com.bylinsky.letopis>. Обновление карточки с
+  [промороликом](https://vkvideo.ru/clip-243329653_456239017) отправлено на модерацию 16.11.2026,
+  публикация после одобрения — автоматическая на 100% пользователей.
 - Загружается APK flavor `rustore`: `flutter build apk --release --flavor rustore` (подписан ключом
   загрузки). Для AAB консоль требует загрузить закрытый ключ на сервер; ключ не отправляем, поэтому используем APK.
   Версия с сайта подписана тем же ключом — установки обновляют друг друга.
