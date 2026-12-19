@@ -5,7 +5,7 @@ import '../theme.dart';
 import 'entry_card.dart';
 import 'media.dart';
 
-/// One entry as a square-ish tile in the grid view: a photo entry shows its first photo with
+/// One entry as a square-ish tile in the grid view: a photo entry shows its cover photo with
 /// the date and title on top, a text entry shows the date, title and the start of the text.
 class EntryTile extends StatelessWidget {
   const EntryTile({super.key, required this.entry, required this.onTap});
@@ -14,7 +14,7 @@ class EntryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final photo = entry.attachments.where((a) => a.type == AttachmentType.photo).firstOrNull;
+    final photo = entry.cover;
     return Card(
       child: InkWell(
         onTap: onTap,
@@ -36,7 +36,7 @@ class _Badges extends StatelessWidget {
       for (final a in entry.attachments)
         if (a.type != AttachmentType.photo) a.type,
     };
-    final photos = entry.attachments.where((a) => a.type == AttachmentType.photo).length;
+    final photos = entry.photos.length;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

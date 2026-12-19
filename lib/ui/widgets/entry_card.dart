@@ -73,8 +73,13 @@ class EntryCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final (title, preview) = cardTexts(entry);
-    final photos = entry.attachments.where((a) => a.type == AttachmentType.photo).toList();
-    final others = entry.attachments.where((a) => a.type != AttachmentType.photo).toList();
+    final photos = entry.photos.toList();
+    final cover = entry.coverId;
+    if (cover != null) {
+      final index = photos.indexWhere((a) => a.id == cover);
+      if (index > 0) photos.insert(0, photos.removeAt(index));
+    }
+    final others = entry.attachments.where((a) => a.type != AttachmentType.photo);
     final tags = entry.allTags;
 
     return Padding(
@@ -208,6 +213,7 @@ class _PhotoStrip extends StatelessWidget {
           for (var i = 0; i < shown.length; i++) ...[
             if (i > 0) const SizedBox(width: 6),
             Expanded(
+              flex: i == 0 && photos.length > 2 ? 2 : 1,
               child: Stack(
                 fit: StackFit.expand,
                 children: [

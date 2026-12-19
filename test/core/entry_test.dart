@@ -125,6 +125,20 @@ void main() {
       expect(open.existsSync(), isFalse);
     });
 
+    test('thumbnails evict the least recently viewed preview and reload from encrypted storage', () async {
+      final store = EntryStore(dir, box);
+      for (var i = 0; i <= EntryStore.thumbnailLimit; i++) {
+        if (i == EntryStore.thumbnailLimit) expect(store.cachedThumbnail('0'), [0]);
+        await store.writeRaw(EntryStore.thumbPath('$i'), await box.encrypt([i], context: 'thumbs/$i'));
+        expect(await store.thumbnail('$i'), [i]);
+      }
+      expect(store.cachedThumbnail('0'), [0]);
+      expect(store.cachedThumbnail('1'), isNull);
+      expect(await store.thumbnail('1'), [1]);
+      await store.clearTemp();
+      expect(store.cachedThumbnail('1'), isNull);
+    });
+
     test('damaged entry is skipped, not fatal', () async {
       final s = EntryStore(dir, box);
       await s.save(Entry.create()..body = 'ok');

@@ -51,6 +51,25 @@ void main() {
     expect(await s2.mediaBytes(a.id), utf8.encode('вложение'));
   });
 
+  test('detaching media keeps the copy needed by another entry or the trash', () async {
+    final (s, e, a) = await withPhoto();
+    final other = Entry.create()..attachments.add(a);
+    await s.save(other);
+    e.removeAttachment(a.id);
+    await s.save(e);
+    await s.deleteMedia(a.id);
+    expect(s.hasMedia(a.id), isTrue);
+    e.attachments.add(a);
+    await s.save(e);
+    await s.delete(other.id);
+    e.removeAttachment(a.id);
+    await s.save(e);
+    await s.deleteMedia(a.id);
+    expect(s.hasMedia(a.id), isFalse);
+    await s.restore(other.id);
+    expect(s.hasMedia(a.id), isTrue);
+  });
+
   test('purge and empty delete for good', () async {
     final (s, e, a) = await withPhoto();
     await s.delete(e.id);

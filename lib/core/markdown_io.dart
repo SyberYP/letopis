@@ -32,6 +32,7 @@ String entryToMarkdown(Entry e) {
   if (e.title.isNotEmpty) b.writeln('title: ${jsonEncode(e.title)}');
   if (e.tags.isNotEmpty) b.writeln('tags: ${jsonEncode(e.tags)}');
   if (e.mood != null) b.writeln('mood: ${e.mood}');
+  if (e.coverId != null) b.writeln('cover: ${jsonEncode(e.coverId)}');
   if (e.attachments.isNotEmpty) {
     b.writeln('attachments:');
     for (final a in e.attachments) {
@@ -70,13 +71,6 @@ Entry entryFromMarkdown(String text, {DateTime? fallbackTime, String? fallbackId
     final n = normalizeTag('$t');
     if (n != null && !tags.contains(n)) tags.add(n);
   }
-  final atts = <Attachment>[];
-  final rawAtts = meta['attachments'];
-  if (rawAtts is List) {
-    for (final a in rawAtts) {
-      if (a is Map && isSafeId('${a['id']}')) atts.add(Attachment.fromJson(a));
-    }
-  }
   final mood = meta['mood'];
   final metaId = meta['id'] == null ? null : '${meta['id']}';
   return Entry(
@@ -86,7 +80,8 @@ Entry entryFromMarkdown(String text, {DateTime? fallbackTime, String? fallbackId
     title: meta['title'] == null ? '' : '${meta['title']}',
     body: body,
     tags: tags,
-    attachments: atts,
+    attachments: parseAttachments(meta['attachments']),
+    coverId: meta['cover'] is String ? meta['cover'] : null,
     mood: mood is int && mood >= 1 && mood <= 5 ? mood : null,
   );
 }

@@ -24,6 +24,10 @@ yours.
 **Write**
 - Markdown with headings, quotes and checklists; the time is set automatically.
 - Photos, video, voice notes and any files, right inside an entry.
+- Open [Photo order and cover](docs/screenshots/en/12-photos.png) when editing an entry with at least two photos.
+  Drag the handles to reorder them and tap a star to set the timeline cover.
+- Tap the circled play icon next to the microphone to record a [video circle](docs/screenshots/en/14-circle.png) of up to 60 seconds.
+  Preview the crop before saving. Sharing and exporting include the full frame.
 - Mood from 1 to 5; tags by hand, with hashtags, or suggested by AI if you want.
 
 **Look back**
@@ -45,6 +49,21 @@ yours.
   Urdu, Russian, German, Japanese, Marathi and Vietnamese.
 - Seven fonts (classic, system, serif, Lora, rounded, handwritten, monospace), light and dark themes, six
   accent colours.
+
+## Connect GitHub
+
+1. Open [Settings → GitHub sync](docs/screenshots/en/13-github.png).
+   [Create a repository](https://github.com/new) with **Private** visibility or use an existing private repository.
+2. Tap [Create token on GitHub](https://github.com/settings/personal-access-tokens/new?name=Letopis&contents=write).
+   Choose **Only select repositories**, select just the diary repository and check **Contents → Read and write**.
+   Click **Generate token** and paste the token into Letopis. Keep it private.
+3. Tap **Find private repository** to fill in the repository and default branch. If several appear, pick one.
+   You can also paste a repository URL manually.
+4. Keep encrypted mode and the `letopis` folder. Tap **Check access**, then **Sync now**.
+   Connecting GitHub disconnects WebDAV sync.
+
+On a new phone, start with **Restore from a cloud or GitHub**. Use the same repository, branch and folder,
+a valid token and your diary password. When a token expires, create a new one for the same repository.
 
 ## Screenshots
 

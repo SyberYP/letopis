@@ -1,6 +1,7 @@
 // ignore_for_file: curly_braces_in_flow_control_structures
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -61,6 +62,49 @@ void main() {
   });
 
   group('encrypted sync', () {
+    test('photo order, cover and round video survive sync, restart and a cover-only conflict', () async {
+      final (a, b) = await twoDevices();
+      final remote = MemoryRemote();
+      final clip = File('${a.dir.path}/clip.mp4')..writeAsBytesSync([1, 2, 3]);
+      final circle = await a.store.importMedia(
+        clip,
+        round: true,
+        durationMs: 3200,
+        deleteSource: true,
+        videoThumbnail: Uint8List.fromList([7, 8, 9]),
+      );
+      expect(clip.existsSync(), isFalse);
+      Attachment photo(String id) =>
+          Attachment(id: id, type: AttachmentType.photo, name: '$id.jpg', mime: 'image/jpeg');
+      final e = Entry.create()..attachments.addAll([photo('a'), circle, photo('b'), photo('c')]);
+      expect(e.cover!.id, 'a');
+      e.reorderPhotos(0, 2);
+      expect(e.cover!.id, 'b');
+      e.coverId = 'a';
+      await a.store.save(e);
+      await a.sync(remote);
+      await b.sync(remote);
+      await b.reopen();
+      final back = b.store.byId(e.id)!;
+      expect(back.attachments.map((x) => x.id), ['b', circle.id, 'c', 'a']);
+      expect(back.cover!.id, 'a');
+      expect(back.attachments[1].round, isTrue);
+      expect(back.attachments[1].durationMs, 3200);
+      expect(await b.store.thumbnail(circle.id), [7, 8, 9]);
+      expect(await b.store.mediaBytes(circle.id), [1, 2, 3]);
+      await a.store.save(e..coverId = 'b');
+      await b.store.save(back..coverId = 'c');
+      await a.sync(remote);
+      expect((await b.sync(remote)).conflicts, 1);
+      await a.sync(remote);
+      await a.reopen();
+      expect(a.store.entries.map((x) => x.coverId).toSet(), {'b', 'c'});
+      final copy = a.store.entries.first.copy();
+      copy.removeAttachment(copy.coverId!);
+      expect(copy.coverId, isNull);
+      expect(copy.cover, copy.photos.first);
+    });
+
     test('entries and media travel both ways, deletes propagate', () async {
       final (a, b) = await twoDevices();
       final remote = MemoryRemote();
@@ -230,6 +274,54 @@ void main() {
   });
 
   group('GitHubRepo over HTTP', () {
+    test('discovery requests private repos and keeps only safe, active choices', () async {
+      final repo = GitHubRepo(
+        cfg,
+        client: MockClient((req) async {
+          expect(req.method, 'GET');
+          expect(req.url.path, '/user/repos');
+          expect(req.url.queryParameters['visibility'], 'private');
+          expect(req.headers['Authorization'], 'Bearer t');
+          expect(req.url.queryParameters.containsKey('token'), isFalse);
+          return http.Response(
+            jsonEncode([
+              {'private': true, 'full_name': 'owner/diary', 'default_branch': 'master'},
+              {'private': false, 'full_name': 'owner/public'},
+              {'private': true, 'full_name': 'owner/old', 'archived': true},
+              {'private': true, 'full_name': 'owner/bad', 'default_branch': '../bad'},
+              {'private': true, 'full_name': 'bad/repo/name'},
+            ]),
+            200,
+          );
+        }),
+      );
+      expect(await repo.privateRepos(), [(name: 'owner/diary', branch: 'master')]);
+    });
+
+    test('an empty list of branches confirms a fresh repo on a 404 ref', () async {
+      final repo = GitHubRepo(
+        cfg,
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/branches')) return http.Response('[]', 200);
+          return http.Response('{"message":"Not found"}', 404);
+        }),
+      );
+      expect((await repo.snapshot()).isEmpty, isTrue);
+    });
+
+    test('missing access to the branch cannot look like an empty repository', () async {
+      final repo = GitHubRepo(
+        cfg,
+        client: MockClient((req) async {
+          expect(req.method, 'GET');
+          if (req.url.path == '/repos/o/r') return http.Response('{"private":true}', 200);
+          return http.Response('{"message":"Not found"}', 404);
+        }),
+      );
+      await expectLater(repo.checkAccess(), throwsA(isA<RemoteException>()));
+      await expectLater(repo.snapshot(), throwsA(isA<RemoteException>()));
+    });
+
     test('snapshot and commit call the Git Data API in order', () async {
       final calls = <String>[];
       final client = MockClient((req) async {

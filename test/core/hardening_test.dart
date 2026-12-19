@@ -10,10 +10,41 @@ import 'package:letopis/core/markdown_io.dart';
 import 'package:letopis/core/store.dart';
 import 'package:letopis/services/ai_tagger.dart';
 import 'package:letopis/services/importer.dart';
+import 'package:letopis/services/git_remote.dart';
 
 /// Input that comes from outside the app (imported files, shared repositories, settings typed
 /// by the user) must not be able to reach paths outside the diary or leak data.
 void main() {
+  test('GitHub settings accept repo links, reject foreign hosts and unsafe paths', () {
+    for (final bad in ['https://evil.test/user/repo', 'user/..', 'x/y/z', 'https://github.com/u/r/tree/main']) {
+      expect(GitHubConfig.parseRepo(bad), isNull, reason: bad);
+    }
+    const good = GitHubConfig(owner: 'user', repo: 'diary', token: 't', branch: 'my/branch');
+    expect(good.isConfigured, isTrue);
+    for (final bad in ['../other', 'x//y', r'x\y', '/root', 'x/./y']) {
+      expect(good.copyWith(dir: bad).isConfigured, isFalse);
+      expect(good.copyWith(branch: bad).isConfigured, isFalse);
+    }
+  });
+
+  test('only a listed photo can be a cover and only a video can be round', () {
+    final e = entryFromMarkdown(
+      '---\ncover: ../other\nattachments:\n'
+      '  - {id: p, type: photo, round: true, size: bogus}\n'
+      '  - {id: p, type: video}\n'
+      '  - {id: v, type: video, round: true, duration_ms: -1}\n'
+      '  - {type: photo}\n---\n',
+    );
+    expect(e.coverId, isNull);
+    expect(e.attachments.map((a) => a.id), ['p', 'v']);
+    expect(e.cover!.round, isFalse);
+    expect(e.attachments.last.round, isTrue);
+    expect(e.attachments.last.durationMs, isNull);
+    e.coverId = 'v';
+    expect(e.coverId, isNull);
+    expect(e.cover!.id, 'p');
+  });
+
   test('ids with path tricks are replaced', () {
     expect(isSafeId('6f1c2d3e-aaaa-4bbb-8ccc-123456789abc'), isTrue);
     for (final bad in ['../vault', 'a/b', '..', '', 'x.md', 'a\\b', 'a' * 65]) {

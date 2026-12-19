@@ -15,6 +15,7 @@ import 'package:letopis/ui/calendar_view.dart';
 import 'package:letopis/ui/editor_screen.dart';
 import 'package:letopis/ui/entry_screen.dart';
 import 'package:letopis/ui/settings/settings_screen.dart';
+import 'package:letopis/ui/settings/git_settings_screen.dart';
 import 'package:letopis/ui/settings/stats_screen.dart';
 import 'package:letopis/ui/tags_view.dart';
 
@@ -171,6 +172,23 @@ void main() {
       nav.pop();
       await tester.pumpAndSettle();
 
+      final album = app.entries[1].copy()..coverId = app.entries[1].photos.last.id;
+      nav.push(MaterialPageRoute(builder: (_) => EditorScreen(entry: album)));
+      await settle(tester);
+      await tester.ensureVisible(find.text(tr('photo_order')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(tr('photo_order')));
+      await shot(tester, '12-photos');
+      nav.pop();
+      await tester.pumpAndSettle();
+      nav.pop();
+      await tester.pumpAndSettle();
+
+      nav.push(MaterialPageRoute(builder: (_) => const GitSettingsScreen()));
+      await shot(tester, '13-github');
+      nav.pop();
+      await tester.pumpAndSettle();
+
       nav.push(
         MaterialPageRoute(
           builder: (_) => Scaffold(body: CalendarView(onTag: (_) {})),
@@ -196,6 +214,25 @@ void main() {
 
       nav.push(MaterialPageRoute(builder: (_) => const StatsScreen()));
       await shot(tester, '11-stats');
+      nav.pop();
+      await tester.pumpAndSettle();
+
+      final note = app.entries[1].copy();
+      await tester.runAsync(() async {
+        await app.temp.create(recursive: true);
+        final clip = File('${app.temp.path}/sample.mp4')..writeAsBytesSync([1, 2]);
+        final circle = await app.store!.importMedia(
+          clip,
+          durationMs: 23000,
+          round: true,
+          videoThumbnail: fakePhoto(4),
+          deleteSource: true,
+        );
+        note.attachments = [circle];
+        await app.saveEntry(note);
+      });
+      nav.push(MaterialPageRoute(builder: (_) => EntryScreen(entryId: note.id)));
+      await shot(tester, '14-circle');
       nav.pop();
       await tester.pumpAndSettle();
 

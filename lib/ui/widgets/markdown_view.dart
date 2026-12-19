@@ -60,7 +60,7 @@ class EntryMarkdown extends StatelessWidget {
       extensionSet: md.ExtensionSet.gitHubFlavored,
       imageBuilder: (uri, title, alt) {
         final a = uri.scheme == 'att' ? atts[uri.path] : null;
-        if (a == null) {
+        if (a == null || a.type != AttachmentType.photo) {
           return Icon(Icons.image_not_supported_rounded, color: cs.onSurfaceVariant);
         }
         return Padding(
@@ -71,7 +71,7 @@ class EntryMarkdown extends StatelessWidget {
               borderRadius: BorderRadius.circular(16),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 420),
-                child: EncryptedImage(a, fit: BoxFit.cover),
+                child: EncryptedImage(a, key: ValueKey(a.id), fit: BoxFit.cover),
               ),
             ),
           ),

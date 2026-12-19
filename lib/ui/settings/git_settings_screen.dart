@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/strings.dart';
 import '../../services/git_remote.dart';
@@ -9,6 +10,19 @@ import '../home_screen.dart';
 import '../lock_screen.dart';
 import '../widgets/entry_card.dart';
 import 'cloud_settings_screen.dart';
+
+String _gitError(Object error) {
+  if (error is RemoteException) {
+    switch (error.statusCode) {
+      case 401:
+        return tr('git_invalid_token');
+      case 403:
+      case 404:
+        return tr('git_no_access');
+    }
+  }
+  return tr('error', {'error': error});
+}
 
 /// Repository, branch, folder and token fields, shared by settings and restore.
 class _GitForm extends StatefulWidget {
@@ -32,6 +46,8 @@ class _GitFormState extends State<_GitForm> {
   late bool _auto = widget.initial.autoSync;
   bool _hide = true;
 
+  String get _folder => _dir.text.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+
   void _emit() {
     final parsed = GitHubConfig.parseRepo(_repo.text);
     widget.onChanged(
@@ -39,7 +55,7 @@ class _GitFormState extends State<_GitForm> {
         owner: parsed?.$1 ?? '',
         repo: parsed?.$2 ?? '',
         branch: _branch.text.trim().isEmpty ? 'main' : _branch.text.trim(),
-        dir: _dir.text.trim().replaceAll(RegExp(r'^/+|/+$'), ''),
+        dir: _folder,
         token: _token.text.trim(),
         plain: _plain,
         autoSync: _auto,
@@ -47,50 +63,113 @@ class _GitFormState extends State<_GitForm> {
     );
   }
 
+  bool _finding = false;
+  String? _lookupError;
+
+  @override
+  void dispose() {
+    for (final c in [_repo, _token, _branch, _dir]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _open(String path) async {
+    try {
+      if (await launchUrl(
+        Uri.https('github.com', path, path == '/new' ? null : {'name': 'Letopis', 'contents': 'write'}),
+        mode: LaunchMode.externalApplication,
+      )) {
+        return;
+      }
+    } catch (_) {}
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('open_link_error'))));
+  }
+
+  Future<void> _findRepos() async {
+    final token = _token.text.trim();
+    final repo = GitHubRepo(widget.initial.copyWith(token: token));
+    setState(() {
+      _finding = true;
+      _lookupError = null;
+    });
+    try {
+      final repos = await repo.privateRepos();
+      if (!mounted || token != _token.text.trim()) return;
+      if (repos.isEmpty) {
+        _lookupError = tr('git_no_access');
+        return;
+      }
+      final selected = repos.length == 1
+          ? repos.single
+          : await showModalBottomSheet<({String name, String branch})>(
+              context: context,
+              showDragHandle: true,
+              builder: (ctx) => SafeArea(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final item in repos)
+                      ListTile(
+                        leading: const Icon(Icons.lock_outline_rounded),
+                        title: Text(item.name),
+                        subtitle: Text(item.branch),
+                        onTap: () => Navigator.pop(ctx, item),
+                      ),
+                  ],
+                ),
+              ),
+            );
+      if (selected == null || !mounted) return;
+      _repo.text = selected.name;
+      _branch.text = selected.branch;
+      _emit();
+    } catch (e) {
+      if (mounted && token == _token.text.trim()) _lookupError = _gitError(e);
+    } finally {
+      repo.close();
+      if (mounted) setState(() => _finding = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.titleMedium;
+    final invalidRepo = _repo.text.isNotEmpty && GitHubConfig.parseRepo(_repo.text) == null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _repo,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: tr('git_repo'),
-            hintText: 'SyberYP/diary',
-            prefixIcon: const Icon(Icons.book_outlined),
+        if (widget.showMode) ...[
+          Text('1. ${tr('git_new')}', style: style),
+          const SizedBox(height: 4),
+          Text(tr('git_private_hint')),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () => _open('/new'),
+              icon: const Icon(Icons.open_in_new_rounded, size: 18),
+              label: Text(tr('git_new')),
+            ),
           ),
-          onChanged: (_) => _emit(),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _branch,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: tr('git_branch'),
-                  prefixIcon: const Icon(Icons.alt_route_rounded),
-                ),
-                onChanged: (_) => _emit(),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: TextField(
-                controller: _dir,
-                autocorrect: false,
-                decoration: InputDecoration(labelText: tr('git_dir'), prefixIcon: const Icon(Icons.folder_outlined)),
-                onChanged: (_) => _emit(),
-              ),
-            ),
-          ],
+          const SizedBox(height: 8),
+        ],
+        Text('${widget.showMode ? 2 : 1}. ${tr('git_token')}', style: style),
+        const SizedBox(height: 4),
+        Text(tr('git_token_help')),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            onPressed: () => _open('/settings/personal-access-tokens/new'),
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: Text(tr('git_new_token')),
+          ),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _token,
+          enableIMEPersonalizedLearning: false,
+          autofillHints: null,
           obscureText: _hide,
           autocorrect: false,
           enableSuggestions: false,
@@ -103,10 +182,78 @@ class _GitFormState extends State<_GitForm> {
               onPressed: () => setState(() => _hide = !_hide),
             ),
           ),
-          onChanged: (_) => _emit(),
+          onChanged: (_) {
+            _lookupError = null;
+            _emit();
+          },
         ),
-        const SizedBox(height: 6),
-        Text(tr('git_token_help'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+
+        const SizedBox(height: 18),
+        Text('${widget.showMode ? 3 : 2}. ${tr('git_repo')}', style: style),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _finding || _token.text.trim().isEmpty ? null : _findRepos,
+          icon: _finding
+              ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.search_rounded),
+          label: Text(tr('git_find')),
+        ),
+        if (_lookupError != null) Text(_lookupError!, style: TextStyle(color: cs.error)),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _repo,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: tr('git_repo'),
+            hintText: 'https://github.com/owner/diary',
+            errorText: invalidRepo ? 'owner/diary · https://github.com/owner/diary' : null,
+            prefixIcon: const Icon(Icons.book_outlined),
+          ),
+          onChanged: (_) {
+            _lookupError = null;
+            _emit();
+          },
+        ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('${tr('git_branch')} · ${tr('git_dir')}'),
+          subtitle: Text('${_branch.text} / ${_dir.text}', textDirection: TextDirection.ltr),
+          childrenPadding: const EdgeInsets.symmetric(vertical: 8),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _branch,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: tr('git_branch'),
+                      errorText: _branch.text.trim().isEmpty || GitHubConfig.validBranch(_branch.text.trim())
+                          ? null
+                          : tr('dav_err_bad_url'),
+                      prefixIcon: const Icon(Icons.alt_route_rounded),
+                    ),
+                    onChanged: (_) => _emit(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _dir,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: tr('git_dir'),
+                      errorText: GitHubConfig.validDir(_folder) ? null : tr('dav_err_bad_url'),
+                      prefixIcon: const Icon(Icons.folder_outlined),
+                    ),
+                    onChanged: (_) => _emit(),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
         if (widget.showMode) ...[
           const SizedBox(height: 16),
           Text(tr('git_mode'), style: Theme.of(context).textTheme.titleSmall),
@@ -182,21 +329,26 @@ class _GitSettingsScreenState extends State<GitSettingsScreen> {
       _checking = true;
       _check = null;
     });
+    final config = _config;
+    final repo = GitHubRepo(config);
     try {
-      final private = await GitHubRepo(_config).check();
+      final private = await repo.checkAccess();
+      if (!mounted || config != _config) return;
       _check = private
           ? tr('git_ok_private')
           : '${tr('git_ok_public')}. ${_config.plain ? tr('git_public_plain') : ''}';
     } catch (e) {
-      _check = tr('error', {'error': e});
+      if (config == _config) _check = _gitError(e);
+    } finally {
+      repo.close();
+      if (mounted) setState(() => _checking = false);
     }
-    if (mounted) setState(() => _checking = false);
   }
 
-  @override
-  void dispose() {
-    _save();
-    super.dispose();
+  Future<void> _disconnect() async {
+    _app.git = const GitHubConfig();
+    await _app.saveSettings();
+    if (mounted) Navigator.pop(context);
   }
 
   @override
@@ -220,46 +372,60 @@ class _GitSettingsScreenState extends State<GitSettingsScreen> {
             ),
             const SizedBox(height: 16),
           ],
-          _GitForm(initial: _config, onChanged: (c) => setState(() => _config = c)),
+          _GitForm(
+            initial: _config,
+            onChanged: (c) => setState(() {
+              _config = c;
+              _check = null;
+            }),
+          ),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _checking || !_config.isConfigured ? null : _checkAccess,
-                  icon: _checking
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.verified_user_outlined),
-                  label: Text(tr('git_check')),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: !_config.isConfigured || app.syncStatus == SyncStatus.running
-                      ? null
-                      : () async {
-                          await _save();
-                          if (!context.mounted) return;
-                          await runSync(context);
-                          _last = await app.loadLastSync();
-                          if (mounted) setState(() {});
-                        },
-                  icon: app.syncStatus == SyncStatus.running
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.sync_rounded),
-                  label: Text(tr('sync_now')),
-                ),
-              ),
-            ],
+          OutlinedButton.icon(
+            onPressed: _checking || !_config.isConfigured ? null : _checkAccess,
+            icon: _checking
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.verified_user_outlined),
+            label: Text(tr('git_check')),
           ),
-          if (_check != null) ...[const SizedBox(height: 12), Text(_check!)],
+          if (_check != null) ...[const SizedBox(height: 8), Text(_check!)],
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: !_config.isConfigured || app.syncStatus == SyncStatus.running
+                ? null
+                : () async {
+                    await _save();
+                    if (!context.mounted) return;
+                    await runSync(context);
+                    _last = await app.loadLastSync();
+                    if (mounted) setState(() {});
+                  },
+            icon: app.syncStatus == SyncStatus.running
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync_rounded),
+            label: Text(tr('sync_now')),
+          ),
+          TextButton(
+            onPressed: !_config.isConfigured || app.syncStatus == SyncStatus.running
+                ? null
+                : () async {
+                    await _save();
+                    if (context.mounted) Navigator.pop(context);
+                  },
+            child: Text(tr('save')),
+          ),
+          if (app.git.isConfigured)
+            TextButton.icon(
+              onPressed: app.syncStatus == SyncStatus.running ? null : _disconnect,
+              icon: const Icon(Icons.link_off_rounded),
+              label: Text(tr('git_disconnect')),
+            ),
           const SizedBox(height: 12),
-          Text(
-            _last == null ? tr('git_never') : tr('git_last_sync', {'time': fmtDateTime(_last!)}),
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-          ),
-          if (app.syncStatus == SyncStatus.error) ...[
+          if (app.git.isConfigured)
+            Text(
+              _last == null ? tr('git_never') : tr('git_last_sync', {'time': fmtDateTime(_last!)}),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          if (app.git.isConfigured && app.syncStatus == SyncStatus.error) ...[
             const SizedBox(height: 8),
             Text(app.syncMessage, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ],
@@ -285,6 +451,12 @@ class _RestoreScreenState extends State<RestoreScreen> {
   String? _error;
   bool _busy = false;
 
+  @override
+  void dispose() {
+    _pw.dispose();
+    super.dispose();
+  }
+
   Future<void> _go() async {
     setState(() {
       _busy = true;
@@ -296,6 +468,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
       final err = _fromCloud
           ? await app.restore(_cloud, _pw.text)
           : await app.restoreFromGit(_config.copyWith(plain: false), _pw.text);
+      if (!mounted) return;
       if (err != null) {
         setState(() => _error = tr(err));
       } else {
@@ -303,7 +476,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
         return;
       }
     } catch (e) {
-      setState(() => _error = cloudError(e));
+      if (mounted) setState(() => _error = _fromCloud ? cloudError(e) : _gitError(e));
     }
     if (mounted) setState(() => _busy = false);
   }
@@ -332,12 +505,12 @@ class _RestoreScreenState extends State<RestoreScreen> {
           if (_fromCloud)
             CloudForm(initial: _cloud, showAuto: false, onChanged: (c) => _cloud = c)
           else
-            _GitForm(initial: _config, showMode: false, onChanged: (c) => _config = c),
+            _GitForm(initial: _config, showMode: false, onChanged: (c) => setState(() => _config = c)),
           const SizedBox(height: 16),
           PasswordField(controller: _pw, label: tr('password'), error: _error),
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: _busy ? null : _go,
+            onPressed: _busy || (!_fromCloud && !_config.isConfigured) ? null : _go,
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             icon: _busy
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))

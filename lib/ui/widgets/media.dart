@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import '../../core/entry.dart';
 import '../../l10n/strings.dart';
 import '../../state/app_state.dart';
+import 'round_video.dart';
 
 /// Decrypted thumbnail of a photo attachment; a soft placeholder while loading.
 class EncryptedThumb extends StatelessWidget {
@@ -31,18 +32,26 @@ class EncryptedThumb extends StatelessWidget {
       child: Icon(icon, color: cs.onSurfaceVariant),
     );
     final Widget child;
-    if (attachment.type != AttachmentType.photo || store == null) {
+    if ((attachment.type != AttachmentType.photo && !attachment.round) || store == null) {
       child = placeholder(iconFor(attachment.type));
     } else {
-      child = FutureBuilder<Uint8List?>(
-        initialData: store.cachedThumbnail(attachment.id),
-        future: store.thumbnail(attachment.id),
-        builder: (context, snap) {
-          final bytes = snap.data;
-          if (bytes == null) return placeholder(Icons.image_rounded);
-          return Image.memory(bytes, width: size, height: size, fit: fit, gaplessPlayback: true);
-        },
-      );
+      Widget render(Uint8List? bytes) => bytes == null
+          ? placeholder(iconFor(attachment.type))
+          : Image.memory(
+              bytes,
+              width: size,
+              height: size,
+              fit: fit,
+              errorBuilder: (_, _, _) => placeholder(Icons.broken_image_rounded),
+            );
+      final cached = store.cachedThumbnail(attachment.id);
+      child = cached != null
+          ? render(cached)
+          : FutureBuilder<Uint8List?>(
+              key: ValueKey(attachment.id),
+              future: store.thumbnail(attachment.id),
+              builder: (_, snap) => render(snap.data),
+            );
     }
     return ClipRRect(borderRadius: BorderRadius.circular(radius), child: child);
   }
@@ -80,7 +89,11 @@ class _EncryptedImageState extends State<EncryptedImage> {
       builder: (context, snap) {
         if (snap.hasError) return const Center(child: Icon(Icons.broken_image_rounded));
         if (!snap.hasData) return EncryptedThumb(widget.attachment, radius: 0, fit: widget.fit);
-        return Image.memory(snap.data!, fit: widget.fit, gaplessPlayback: true);
+        return Image.memory(
+          snap.data!,
+          fit: widget.fit,
+          errorBuilder: (_, _, _) => const Center(child: Icon(Icons.broken_image_rounded)),
+        );
       },
     );
   }
@@ -99,6 +112,12 @@ class GalleryScreen extends StatefulWidget {
 class _GalleryScreenState extends State<GalleryScreen> {
   late final _page = PageController(initialPage: widget.initial);
   late int _index = widget.initial;
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -159,7 +178,9 @@ class _AudioTileState extends State<AudioTile> {
     setState(() => _loading = true);
     try {
       final file = await context.read<AppState>().store!.openMedia(widget.attachment);
+      if (!mounted) return;
       final player = AudioPlayer();
+      _player = player;
       _subs
         ..add(player.positionStream.listen((d) => mounted ? setState(() => _pos = d) : null))
         ..add(player.durationStream.listen((d) => mounted && d != null ? setState(() => _dur = d) : null))
@@ -173,23 +194,30 @@ class _AudioTileState extends State<AudioTile> {
           }),
         );
       await player.setFilePath(file.path);
-      _player = player;
+      if (!mounted) return;
       setState(() => _loading = false);
       await player.play();
     } catch (_) {
       if (mounted) {
+        _releasePlayer();
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('open_file_error'))));
       }
     }
   }
 
-  @override
-  void dispose() {
+  void _releasePlayer() {
     for (final s in _subs) {
       s.cancel();
     }
+    _subs.clear();
     _player?.dispose();
+    _player = null;
+  }
+
+  @override
+  void dispose() {
+    _releasePlayer();
     super.dispose();
   }
 
@@ -278,11 +306,13 @@ class _VideoScreenState extends State<VideoScreen> {
   Future<void> _load() async {
     try {
       final File f = await context.read<AppState>().store!.openMedia(widget.attachment);
+      if (!mounted) return;
       final c = VideoPlayerController.file(f);
+      _c = c;
       await c.initialize();
-      c.addListener(() => mounted ? setState(() {}) : null);
+      if (!mounted) return;
+      setState(() {});
       await c.play();
-      if (mounted) setState(() => _c = c);
     } catch (e) {
       if (mounted) setState(() => _error = e);
     }
@@ -313,8 +343,16 @@ class _VideoScreenState extends State<VideoScreen> {
       body: Center(
         child: _error != null
             ? Text(tr('open_file_error'), style: const TextStyle(color: Colors.white))
-            : c == null
+            : c == null || !c.value.isInitialized
             ? const CircularProgressIndicator()
+            : widget.attachment.round
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(child: RoundPlayer(c)),
+                  VideoProgressIndicator(c, allowScrubbing: true, padding: const EdgeInsets.all(24)),
+                ],
+              )
             : GestureDetector(
                 onTap: () => c.value.isPlaying ? c.pause() : c.play(),
                 child: AspectRatio(
@@ -323,8 +361,14 @@ class _VideoScreenState extends State<VideoScreen> {
                     alignment: Alignment.bottomCenter,
                     children: [
                       VideoPlayer(c),
-                      if (!c.value.isPlaying)
-                        const Center(child: Icon(Icons.play_circle_fill_rounded, size: 72, color: Colors.white70)),
+                      ValueListenableBuilder(
+                        valueListenable: c,
+                        builder: (_, value, _) => value.isPlaying
+                            ? const SizedBox.shrink()
+                            : const Center(
+                                child: Icon(Icons.play_circle_fill_rounded, size: 72, color: Colors.white70),
+                              ),
+                      ),
                       VideoProgressIndicator(c, allowScrubbing: true, padding: const EdgeInsets.all(12)),
                     ],
                   ),
@@ -343,7 +387,11 @@ Future<void> shareAttachment(BuildContext context, Attachment a) async {
   try {
     final file = await app.store!.openMedia(a);
     await app.keepUnlocked(
-      () => SharePlus.instance.share(ShareParams(files: [XFile(file.path, mimeType: a.mime, name: a.name)])),
+      () => SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: a.mime, name: a.name)],
+        ),
+      ),
     );
   } catch (_) {
     messenger.showSnackBar(SnackBar(content: Text(tr('open_file_error'))));

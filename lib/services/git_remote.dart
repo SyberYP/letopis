@@ -9,7 +9,13 @@ import 'package:http/http.dart' as http;
 /// downloading them.
 String gitBlobSha(List<int> bytes) {
   final header = utf8.encode('blob ${bytes.length}\u0000');
-  return hash.sha1.convert([...header, ...bytes]).toString();
+  // Avoid expanding the whole attachment into a list of boxed integers.
+  final out = _DigestSink();
+  hash.sha1.startChunkedConversion(out)
+    ..add(header)
+    ..add(bytes)
+    ..close();
+  return out.value.toString();
 }
 
 /// [gitBlobSha] of a file, streamed: big videos are never read into memory whole.
@@ -122,7 +128,27 @@ class GitHubConfig implements SyncConfig {
   final String apiBase;
 
   @override
-  bool get isConfigured => owner.isNotEmpty && repo.isNotEmpty && token.isNotEmpty;
+  bool get isConfigured =>
+      token.trim().isNotEmpty && parseRepo(label) == (owner, repo) && validBranch(branch) && validDir(dir);
+
+  static bool validDir(String path) =>
+      path.isEmpty ||
+      path
+          .split('/')
+          .every(
+            (part) => part.isNotEmpty && part != '.' && part != '..' && !part.contains(RegExp(r'[\\\x00-\x1f\x7f]')),
+          );
+
+  static bool validBranch(String branch) =>
+      branch.isNotEmpty &&
+      validDir(branch) &&
+      !branch.startsWith('-') &&
+      !branch.endsWith('.') &&
+      !branch.contains('..') &&
+      !branch.contains('@{') &&
+      !branch.contains(RegExp(r'[\s~^:?*\[]')) &&
+      branch.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'));
+
   @override
   String get label => '$owner/$repo';
   @override
@@ -171,8 +197,11 @@ class GitHubConfig implements SyncConfig {
 
   /// Accepts `owner/repo`, `https://github.com/owner/repo(.git)` or `git@github.com:owner/repo`.
   static (String, String)? parseRepo(String input) {
-    final m = RegExp(r'(?:github\.com[/:])?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$').firstMatch(input.trim());
-    if (m == null) return null;
+    final m = RegExp(
+      r'^(?:(?:https://|git@)?github\.com[/:])?([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$',
+      caseSensitive: false,
+    ).firstMatch(input.trim());
+    if (m == null || m.group(2) == '.' || m.group(2) == '..') return null;
     return (m.group(1)!, m.group(2)!);
   }
 }
@@ -201,11 +230,13 @@ class GitHubRepo implements RemoteRepo {
 
   Future<dynamic> _send(String method, String path, {Object? body, Set<int> allow = const {}}) async {
     final uri = Uri.parse(path.startsWith('http') ? path : '$_repoUrl$path');
-    final req = http.Request(method, uri)..headers.addAll(_headers);
+    final req = http.Request(method, uri)
+      ..followRedirects = false
+      ..headers.addAll(_headers);
     if (body != null) req.body = jsonEncode(body);
     final http.Response res;
     try {
-      res = await http.Response.fromStream(await _client.send(req).timeout(const Duration(seconds: 60)));
+      res = await _client.send(req).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
     } catch (e) {
       throw RemoteException('network: $e');
     }
@@ -220,6 +251,45 @@ class GitHubRepo implements RemoteRepo {
     return res.body.isEmpty ? null : jsonDecode(utf8.decode(res.bodyBytes));
   }
 
+  void close() => _client.close();
+
+  /// User-initiated discovery for a fine-grained token scoped to the diary.
+  Future<List<({String name, String branch})>> privateRepos() async {
+    final data = await _send('GET', '${config.apiBase}/user/repos?visibility=private&per_page=100&sort=updated');
+    final results = <({String name, String branch})>[];
+    for (final row in data as List) {
+      if (row is! Map || row['private'] != true || row['archived'] == true) continue;
+      final name = row['full_name'];
+      final branch = row['default_branch'] ?? 'main';
+      if (name is! String || branch is! String || !GitHubConfig.validBranch(branch)) continue;
+      final parsed = GitHubConfig.parseRepo(name);
+      if (parsed != null && '${parsed.$1}/${parsed.$2}' == name) results.add((name: name, branch: branch));
+    }
+    return results;
+  }
+
+  String get _branchPath => config.branch.split('/').map(Uri.encodeComponent).join('/');
+
+  Future<dynamic> _readRef() async {
+    try {
+      return await _send('GET', '/git/ref/heads/$_branchPath', allow: {409});
+    } on RemoteException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      // Some new repositories return 404 before their first commit. A typo or a
+      // revoked token must never make an existing branch look empty to sync.
+      final branches = await _send('GET', '/branches?per_page=1');
+      if (branches is List && branches.isEmpty) return null;
+      rethrow;
+    }
+  }
+
+  /// Checks metadata and read access without creating a commit, including in an empty repo.
+  Future<bool> checkAccess() async {
+    final private = await check();
+    await _readRef();
+    return private;
+  }
+
   /// Checks the token and repository; returns whether the repo is private.
   Future<bool> check() async {
     final j = await _send('GET', '');
@@ -231,7 +301,7 @@ class GitHubRepo implements RemoteRepo {
 
   @override
   Future<RemoteSnapshot> snapshot() async {
-    final ref = await _send('GET', '/git/ref/heads/${config.branch}', allow: {404, 409});
+    final ref = await _readRef();
     if (ref == null) return RemoteSnapshot();
     final head = ref['object']['sha'] as String;
     final commit = await _send('GET', '/git/commits/$head');
@@ -303,7 +373,7 @@ class GitHubRepo implements RemoteRepo {
         'parents': [current.headSha],
       },
     );
-    await _send('PATCH', '/git/refs/heads/${config.branch}', body: {'sha': commit['sha'], 'force': false});
+    await _send('PATCH', '/git/refs/heads/$_branchPath', body: {'sha': commit['sha'], 'force': false});
     return commit['sha'] as String;
   }
 }

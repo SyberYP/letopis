@@ -33,6 +33,8 @@ class EntryStore {
 
   /// How long deleted entries stay in the trash.
   static const trashDays = 30;
+  // Bound decrypted preview memory when scrolling large diaries.
+  static const thumbnailLimit = 128;
   final Map<String, Uint8List> _thumbCache = {};
   final Map<String, File> _openCache = {};
 
@@ -321,6 +323,8 @@ class EntryStore {
     String? name,
     String? mime,
     int? durationMs,
+    bool round = false,
+    Uint8List? videoThumbnail,
     bool deleteSource = false,
   }) async {
     final id = newId();
@@ -336,19 +340,33 @@ class EntryStore {
       mime: type,
       size: size,
       durationMs: durationMs,
+      round: round && type.startsWith('video/'),
     );
+    Uint8List? thumb = videoThumbnail;
     if (a.type == AttachmentType.photo) {
-      final thumb = await makeThumbnail(await source.readAsBytes());
-      if (thumb != null) {
-        await _writeEncrypted(thumbPath(id), thumb);
-        _thumbCache[id] = thumb;
+      try {
+        thumb = await makeThumbnail(await source.readAsBytes());
+      } catch (_) {
+        // Keep the encrypted original even if this image format cannot be decoded.
+        thumb = null;
       }
+    }
+    if (thumb != null) {
+      await _writeEncrypted(thumbPath(id), thumb);
+      _cacheThumbnail(id, thumb);
     }
     if (deleteSource) await source.delete();
     return a;
   }
 
   Future<void> deleteMedia(String id) async {
+    if (_usedByLive(id)) return;
+    if (_trash.values.any((item) => item.$1.attachments.any((a) => a.id == id))) {
+      await _move(mediaPath(id), 'trash/${mediaPath(id)}');
+      await _move(thumbPath(id), 'trash/${thumbPath(id)}');
+      await _forgetMedia(id);
+      return;
+    }
     await _deleteIfExists(mediaPath(id));
     await _deleteIfExists(thumbPath(id));
     await _forgetMedia(id);
@@ -378,16 +396,25 @@ class EntryStore {
   Future<Uint8List> mediaBytes(String id) async =>
       box.decrypt(await file(mediaPath(id)).readAsBytes(), context: 'media/$id');
 
-  Uint8List? cachedThumbnail(String id) => _thumbCache[id];
+  void _cacheThumbnail(String id, Uint8List bytes) {
+    _thumbCache[id] = bytes;
+    if (_thumbCache.length > thumbnailLimit) _thumbCache.remove(_thumbCache.keys.first);
+  }
+
+  Uint8List? cachedThumbnail(String id) {
+    final bytes = _thumbCache.remove(id);
+    if (bytes != null) _thumbCache[id] = bytes;
+    return bytes;
+  }
 
   Future<Uint8List?> thumbnail(String id) async {
-    final cached = _thumbCache[id];
+    final cached = cachedThumbnail(id);
     if (cached != null) return cached;
     final f = file(thumbPath(id));
     if (!await f.exists()) return null;
     try {
       final bytes = await box.decrypt(await f.readAsBytes(), context: 'thumbs/$id');
-      _thumbCache[id] = bytes;
+      _cacheThumbnail(id, bytes);
       return bytes;
     } on DecryptionException {
       return null;

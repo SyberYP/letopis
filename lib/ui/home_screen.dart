@@ -382,7 +382,7 @@ class _OnThisDay extends StatelessWidget {
             itemBuilder: (context, i) {
               final e = entries[i];
               final years = now.year - e.created.year;
-              final photo = e.attachments.where((a) => a.type == AttachmentType.photo).firstOrNull;
+              final photo = e.cover;
               return SizedBox(
                 width: 230,
                 child: Card(

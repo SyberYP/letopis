@@ -17,6 +17,7 @@ import 'widgets/attachments.dart';
 import 'widgets/entry_card.dart';
 import 'widgets/markdown_view.dart';
 import 'widgets/recorder_sheet.dart';
+import 'widgets/round_video.dart';
 
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, this.entry, this.at, this.initialTags});
@@ -54,7 +55,11 @@ class _EditorScreenState extends State<EditorScreen> {
     _title.addListener(_changed);
     _body.addListener(_changed);
     _app.beforeLock.add(_flush);
-    if (_isNew) WidgetsBinding.instance.addPostFrameCallback((_) => _bodyFocus.requestFocus());
+    if (_isNew) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _bodyFocus.requestFocus();
+      });
+    }
   }
 
   @override
@@ -147,20 +152,30 @@ class _EditorScreenState extends State<EditorScreen> {
 
   // ---- attachments ---------------------------------------------------------------------------
 
-  Future<void> _addFiles(List<(File, String?, int?)> files, {bool deleteSource = true}) async {
-    if (files.isEmpty) return;
+  Future<void> _addFiles(List<(File, String?, int?)> files, {bool round = false}) async {
+    if (files.isEmpty || !mounted || !_app.unlocked) return;
     setState(() => _busy++);
     try {
       for (final (file, name, durationMs) in files) {
-        final a = await _app.store!.importMedia(
+        if (!mounted || !_app.unlocked) break;
+        final store = _app.store!;
+        final thumbnail = round ? await videoThumbnail(file) : null;
+        if (!mounted || !_app.unlocked) break;
+        final a = await store.importMedia(
           file,
           name: name,
           durationMs: durationMs,
-          deleteSource: deleteSource && _isCacheFile(file),
+          round: round,
+          videoThumbnail: thumbnail,
+          deleteSource: _isCacheFile(file) || file.parent.path == _app.temp.path,
         );
+        if (!mounted || !_app.unlocked || _app.store != store) {
+          await store.deleteMedia(a.id);
+          break;
+        }
         _e.attachments.add(a);
+        _touch();
       }
-      _touch();
     } catch (e) {
       _snack(tr('error', {'error': e}));
     } finally {
@@ -169,9 +184,15 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Pickers hand over copies in the app cache; those are deleted after encryption.
-  static bool _isCacheFile(File f) => f.path.contains('/cache/') || f.path.contains('/tmp/');
+  bool _isCacheFile(File f) {
+    final cache = _app.temp.parent.absolute.uri;
+    final source = f.absolute.uri;
+    return source.path.startsWith(cache.path) && !source.pathSegments.contains('..');
+  }
 
   Future<void> _pick(String kind) async {
+    if (_busy != 0) return;
+    FocusScope.of(context).unfocus();
     final picker = ImagePicker();
     try {
       switch (kind) {
@@ -191,6 +212,35 @@ class _EditorScreenState extends State<EditorScreen> {
         case 'record_video':
           final x = await _app.keepUnlocked(() => picker.pickVideo(source: ImageSource.camera));
           if (x != null) await _addFiles([(File(x.path), x.name, null)]);
+        case 'round_video':
+          final clip = await _app.keepUnlocked(
+            () => picker.pickVideo(
+              source: ImageSource.camera,
+              preferredCameraDevice: CameraDevice.front,
+              maxDuration: roundVideoLimit,
+            ),
+          );
+          if (clip == null) return;
+          final source = File(clip.path);
+          if (!mounted || !_app.unlocked) {
+            if (_isCacheFile(source) && await source.exists()) await source.delete();
+            return;
+          }
+          final file = await stageClip(source, _app.temp, move: _isCacheFile(source));
+          try {
+            if (!mounted || !_app.unlocked) return;
+            final duration = await showModalBottomSheet<Duration>(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => RoundPreview(file),
+            );
+            if (duration != null && mounted && _app.unlocked) {
+              await _addFiles([(file, file.uri.pathSegments.last, duration.inMilliseconds)], round: true);
+            }
+          } finally {
+            if (await file.exists()) await file.delete();
+          }
         case 'voice':
           final rec = await showModalBottomSheet<RecordingResult>(
             context: context,
@@ -232,11 +282,13 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ),
     );
-    if (ok != true) return;
-    _e.attachments.removeWhere((x) => x.id == a.id);
+    if (ok != true || !mounted || !_app.unlocked) return;
+    final store = _app.store!;
+    _e.removeAttachment(a.id);
     _body.text = _body.text.replaceAll(RegExp(r'!?\[[^\]]*\]\(att:' + a.id + r'\)\n?'), '');
-    await _app.store!.deleteMedia(a.id);
     _touch();
+    await _flush();
+    await store.deleteMedia(a.id);
   }
 
   // ---- tags ----------------------------------------------------------------------------------
@@ -287,7 +339,7 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ),
     );
-    if (result != null) _addTag(result);
+    if (mounted && result != null) _addTag(result);
   }
 
   Future<void> _suggest() async {
@@ -335,7 +387,7 @@ class _EditorScreenState extends State<EditorScreen> {
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(_e.created));
-    if (time == null) return;
+    if (time == null || !mounted) return;
     _e.created = DateTime(date.year, date.month, date.day, time.hour, time.minute);
     _touch();
   }
@@ -346,9 +398,11 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Future<void> _delete() async {
     if (!await confirmDeleteEntry(context) || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    // Include recent changes and newly attached files in the restorable copy.
+    if (_saved && !_e.isEmpty) await _flush();
     _debounce?.cancel();
     _dirty = false;
-    final messenger = ScaffoldMessenger.of(context);
     if (_saved) {
       await _app.deleteEntry(_e.id);
       showTrashedSnack(messenger, _app, _e.id);
@@ -370,6 +424,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final text = Theme.of(context).textTheme;
 
     return PopScope(
+      canPop: _busy == 0 || !_app.unlocked,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _flush();
       },
@@ -392,7 +447,7 @@ class _EditorScreenState extends State<EditorScreen> {
               },
               itemBuilder: (_) => [
                 PopupMenuItem(value: 'time', child: Text(tr('change_time'))),
-                PopupMenuItem(value: 'delete', child: Text(tr('delete'))),
+                PopupMenuItem(enabled: _busy == 0, value: 'delete', child: Text(tr('delete'))),
               ],
             ),
           ],
@@ -466,6 +521,24 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   if (_e.attachments.isNotEmpty) ...[
                     const SizedBox(height: 16),
+                    if (_e.photos.length > 1)
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.photo_library_outlined),
+                          label: Text(tr('photo_order')),
+                          onPressed: () {
+                            FocusScope.of(context).unfocus();
+                            showModalBottomSheet<void>(
+                              context: context,
+                              showDragHandle: true,
+                              isScrollControlled: true,
+                              useSafeArea: true,
+                              builder: (_) => PhotoOrderSheet(entry: _e, onChanged: _touch),
+                            );
+                          },
+                        ),
+                      ),
                     AttachmentGallery(entry: _e, attachments: _e.attachments, onDelete: _removeAttachment),
                   ],
                   const SizedBox(height: 16),
@@ -617,6 +690,7 @@ class _Toolbar extends StatelessWidget {
                   a(Icons.photo_library_outlined, 'photo'),
                   a(Icons.photo_camera_outlined, 'camera'),
                   a(Icons.mic_none_rounded, 'voice'),
+                  a(Icons.play_circle_outline_rounded, 'round_video'),
                   a(Icons.video_library_outlined, 'video'),
                   a(Icons.videocam_outlined, 'record_video'),
                   a(Icons.attach_file_rounded, 'file'),

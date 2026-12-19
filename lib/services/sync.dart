@@ -290,6 +290,7 @@ class SyncEngine {
       body: copy.body,
       tags: [...copy.tags, 'конфликт'],
       attachments: copy.attachments,
+      coverId: copy.coverId,
       mood: copy.mood,
     );
     await store.save(conflict, touch: false);

@@ -1,6 +1,12 @@
 package com.bylinsky.letopis
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.view.WindowManager
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.concurrent.thread
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -20,8 +26,40 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     result.success(null)
                 }
+                "videoThumbnail" -> {
+                    val name = call.arguments as? String
+                    if (name == null || !Regex("circle-[a-f0-9-]{36}[.][a-z0-9]{1,10}").matches(name)) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val file = File(File(cacheDir, "letopis_open"), name)
+                    thread {
+                        val jpeg = runCatching { thumbnail(file) }.getOrNull()
+                        runOnUiThread { result.success(jpeg) }
+                    }
+                }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    // Return the frame in memory. Dart encrypts it like a photo thumbnail.
+    private fun thumbnail(file: File): ByteArray? {
+        if (Build.VERSION.SDK_INT < 27) return null
+        val video = MediaMetadataRetriever()
+        try {
+            video.setDataSource(file.absolutePath)
+            val frame = video.getScaledFrameAtTime(
+                0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480
+            ) ?: return null
+            try {
+                val out = ByteArrayOutputStream()
+                return if (frame.compress(Bitmap.CompressFormat.JPEG, 80, out)) out.toByteArray() else null
+            } finally {
+                frame.recycle()
+            }
+        } finally {
+            video.release()
         }
     }
 }

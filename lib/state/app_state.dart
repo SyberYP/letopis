@@ -339,13 +339,18 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     } finally {
       if (identical(store, s)) store = null;
-      _lockInProgress = null;
-      s.clearTemp();
       s.box.wipe();
       ai = const AiConfig();
       git = const GitHubConfig();
       dav = const WebDavConfig();
-      notifyListeners();
+      try {
+        await s.clearTemp();
+      } on FileSystemException {
+        // Retry leftover cleanup on the next launch. The diary is already locked.
+      } finally {
+        _lockInProgress = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -386,8 +391,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   // ---- settings ----------------------------------------------------------------------------
 
   Future<void> saveSettings() async {
-    await store?.writeJson('settings', {'ai': ai.toJson(), 'git': git.toJson(), 'dav': dav.toJson()});
-    notifyListeners();
+    final s = store;
+    if (s == null) return;
+    final write = s.writeJson('settings', {'ai': ai.toJson(), 'git': git.toJson(), 'dav': dav.toJson()});
+    final done = write.catchError((_) {});
+    _writes.add(done);
+    try {
+      await write;
+      if (store == s) notifyListeners();
+    } finally {
+      _writes.remove(done);
+    }
   }
 
   Future<void> updatePrefs(void Function(Prefs p) change) async {
@@ -502,7 +516,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final t = syncTarget;
     if (t == null || !t.autoSync) return;
     _syncTimer?.cancel();
-    _syncTimer = Timer(const Duration(seconds: 20), () => syncNow());
+    _syncTimer = Timer(const Duration(seconds: 20), () async {
+      if (!unlocked || syncTarget != t) return;
+      try {
+        await syncNow();
+      } catch (_) {
+        // syncNow already published the failure to the status line.
+      }
+    });
   }
 
   /// Runs a sync; returns the report or throws [SyncException].

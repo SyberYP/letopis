@@ -34,6 +34,7 @@ class Attachment {
     required this.mime,
     this.size = 0,
     this.durationMs,
+    this.round = false,
   });
 
   final String id;
@@ -44,6 +45,7 @@ class Attachment {
   final String mime;
   final int size;
   final int? durationMs;
+  final bool round;
 
   /// File extension for decrypted copies and plain exports: letters and digits only, so a
   /// crafted name can't add path segments.
@@ -68,17 +70,29 @@ class Attachment {
     'name': name,
     'mime': mime,
     if (size > 0) 'size': size,
+    if (round) 'round': true,
     if (durationMs != null) 'duration_ms': durationMs,
   };
 
   factory Attachment.fromJson(Map j) => Attachment(
     id: '${j['id']}',
-    type: AttachmentType.parse(j['type'] as String?),
+    type: AttachmentType.parse('${j['type']}'),
+    round: j['type'] == 'video' && j['round'] == true,
     name: '${j['name'] ?? j['id']}',
     mime: '${j['mime'] ?? 'application/octet-stream'}',
-    size: (j['size'] as num?)?.toInt() ?? 0,
-    durationMs: (j['duration_ms'] as num?)?.toInt(),
+    size: j['size'] is int && j['size'] >= 0 ? j['size'] : 0,
+    durationMs: j['duration_ms'] is int && j['duration_ms'] >= 0 ? j['duration_ms'] : null,
   );
+}
+
+List<Attachment> parseAttachments(Object? raw) {
+  final seen = <String>{};
+  if (raw is! List) return [];
+  return [
+    for (final item in raw)
+      if (item is Map && item['id'] is String && isSafeId(item['id']) && seen.add(item['id']))
+        Attachment.fromJson(item),
+  ];
 }
 
 class Entry {
@@ -91,8 +105,11 @@ class Entry {
     List<String>? tags,
     List<Attachment>? attachments,
     this.mood,
+    String? coverId,
   }) : tags = tags ?? [],
-       attachments = attachments ?? [];
+       attachments = attachments ?? [] {
+    this.coverId = coverId;
+  }
 
   factory Entry.create({DateTime? at}) {
     final now = at ?? DateTime.now();
@@ -109,6 +126,32 @@ class Entry {
   List<String> tags;
   List<Attachment> attachments;
   int? mood;
+
+  // A missing selection follows the first photo, including in older diaries.
+  String? _coverId;
+  String? get coverId => _coverId;
+  set coverId(String? id) {
+    _coverId = id != null && photos.any((a) => a.id == id) ? id : null;
+  }
+
+  Iterable<Attachment> get photos => attachments.where((a) => a.type == AttachmentType.photo);
+  Attachment? get cover {
+    if (_coverId == null) return photos.firstOrNull;
+    return photos.where((a) => a.id == _coverId).firstOrNull ?? photos.firstOrNull;
+  }
+
+  void removeAttachment(String id) {
+    attachments.removeWhere((a) => a.id == id);
+    if (coverId == id) coverId = null;
+  }
+
+  /// Keep audio, video and file slots in place while rearranging photos.
+  void reorderPhotos(int from, int to) {
+    final ordered = photos.toList();
+    ordered.insert(to, ordered.removeAt(from));
+    var i = 0;
+    attachments = [for (final a in attachments) a.type == AttachmentType.photo ? ordered[i++] : a];
+  }
 
   /// Explicit tags plus #hashtags found in the body, lowercase, without '#', in order.
   List<String> get allTags {
@@ -141,6 +184,7 @@ class Entry {
     if (tags.isNotEmpty) 'g': tags,
     if (attachments.isNotEmpty) 'a': [for (final a in attachments) a.toJson()],
     'm': ?mood,
+    'cover': ?coverId,
   };
 
   factory Entry.fromJson(Map j) => Entry(
@@ -150,10 +194,8 @@ class Entry {
     title: (j['t'] as String?) ?? '',
     body: (j['b'] as String?) ?? '',
     tags: [for (final t in (j['g'] as List?) ?? const []) '$t'],
-    attachments: [
-      for (final a in (j['a'] as List?) ?? const [])
-        if (a is Map && isSafeId('${a['id']}')) Attachment.fromJson(a),
-    ],
+    attachments: parseAttachments(j['a']),
+    coverId: j['cover'] is String ? j['cover'] : null,
     mood: j['m'] as int?,
   );
 
@@ -182,6 +224,7 @@ class Entry {
     body: body,
     tags: List.of(tags),
     attachments: List.of(attachments),
+    coverId: coverId,
     mood: mood,
   );
 
@@ -190,8 +233,9 @@ class Entry {
       body == o.body &&
       created.isAtSameMomentAs(o.created) &&
       mood == o.mood &&
+      coverId == o.coverId &&
       _listEq(tags, o.tags) &&
-      _listEq([for (final a in attachments) a.id], [for (final a in o.attachments) a.id]);
+      _listEq([for (final a in attachments) (a.id, a.round)], [for (final a in o.attachments) (a.id, a.round)]);
 }
 
 bool _listEq(List a, List b) {
